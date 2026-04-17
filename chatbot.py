@@ -16,6 +16,9 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Checkpointer
+from langgraph.checkpoint.sqlite import SqliteSaver
+
 
 # 从环境变量获取 DeepSeek API 配置
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
@@ -75,6 +78,7 @@ def preprocess_node(state: State) -> Dict[str, Any]:
     2. 将 user_profile 格式化为系统提示注入
     3. 返回 processed_context 供聊天节点使用
     """
+    print("-- 节点: preprocess_node --")
     from langchain_core.messages import trim_messages
 
     messages = state.get("messages", [])
@@ -126,6 +130,7 @@ def chatbot_node(state: State) -> Dict[str, Any]:
 
     使用预处理后的上下文生成回复
     """
+    print("-- 节点: chatbot_node --")
     processed_context = state.get("processed_context", [])
     if not processed_context:
         # 如果没有预处理上下文，使用原始消息
@@ -147,6 +152,7 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
 
     分析最近的对话，更新 user_profile
     """
+    print("-- 节点: extract_facts_node --")
     from langchain_core.prompts import ChatPromptTemplate
 
     messages = state.get("messages", [])
@@ -256,7 +262,7 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
     return {"user_profile": updated_profile}
 
 
-def build_graph() -> StateGraph:
+def build_graph(checkpointer: Checkpointer) -> StateGraph:
     """构建并编译 LangGraph"""
 
     # 创建图
@@ -275,8 +281,8 @@ def build_graph() -> StateGraph:
 
     # 编译图（启用内存检查点）
     # 使用 InMemorySaver 作为检查点保存器（线程安全，但重启后数据丢失）
-    memory = InMemorySaver()
-    graph = workflow.compile(checkpointer=memory)
+    # memory = InMemorySaver()
+    graph = workflow.compile(checkpointer=checkpointer)
 
     return graph
 
@@ -290,67 +296,68 @@ def main():
     safe_print("=" * 50)
 
     # 构建图
-    graph = build_graph()
+    with SqliteSaver.from_conn_string(":memory:") as checkpointer:
+        graph = build_graph(checkpointer)
 
-    # 初始状态
-    initial_state = {
-        "messages": [],
-        "user_profile": {},
-        "session_summary": None,
-        "processed_context": None
-    }
+        # 初始状态
+        initial_state = {
+            "messages": [],
+            "user_profile": {},
+            "session_summary": None,
+            "processed_context": None
+        }
 
-    # 会话ID（用于持久化）
-    thread_id = "default_session"
+        # 会话ID（用于持久化）
+        thread_id = "default_session"
 
-    # 交互循环
-    while True:
-        try:
-            # 获取用户输入
-            user_input = input("\n你：").strip()
-
-            if user_input.lower() in ["quit", "exit", "退出"]:
-                safe_print("再见！")
-                break
-
-            if not user_input:
-                continue
-
-            # 创建用户消息
-            user_message = HumanMessage(content=user_input)
-
-            # 调用图（流式执行）
-            config = {"configurable": {"thread_id": thread_id}}
-
-            # 尝试从检查点获取当前状态
+        # 交互循环
+        while True:
             try:
-                current_state = graph.get_state(config)
-                # 如果已有状态，只需传入新消息
-                if current_state and current_state.values:
-                    inputs = {"messages": [user_message]}
-                else:
-                    # 初始状态
+                # 获取用户输入
+                user_input = input("\n你：").strip()
+
+                if user_input.lower() in ["quit", "exit", "退出"]:
+                    safe_print("再见！")
+                    break
+
+                if not user_input:
+                    continue
+
+                # 创建用户消息
+                user_message = HumanMessage(content=user_input)
+
+                # 调用图（流式执行）
+                config = {"configurable": {"thread_id": thread_id}}
+
+                # 尝试从检查点获取当前状态
+                try:
+                    current_state = graph.get_state(config)
+                    # 如果已有状态，只需传入新消息
+                    if current_state and current_state.values:
+                        inputs = {"messages": [user_message]}
+                    else:
+                        # 初始状态
+                        inputs = {**initial_state, "messages": [user_message]}
+                except Exception:
+                    # 如果没有状态，使用初始状态
                     inputs = {**initial_state, "messages": [user_message]}
-            except Exception:
-                # 如果没有状态，使用初始状态
-                inputs = {**initial_state, "messages": [user_message]}
 
-            # 执行图
-            safe_print("机器人：", end="", flush=True)
-            for event in graph.stream(inputs, config, stream_mode="values"):
-                if "messages" in event and event["messages"]:
-                    latest_message = event["messages"][-1]
-                    if isinstance(latest_message, AIMessage):
-                        safe_print(latest_message.content, end="", flush=True)
-            safe_print("")  # 换行
+                # 执行图
+                safe_print("机器人：", end="", flush=True)
+                for event in graph.stream(inputs, config, stream_mode="values"):
+                    if "messages" in event and event["messages"]:
+                        latest_message = event["messages"][-1]
+                        if isinstance(latest_message, AIMessage):
+                            safe_print(latest_message.content, end="", flush=True)
+                safe_print("")  # 换行
 
-        except KeyboardInterrupt:
-            safe_print("\n\n程序被中断。")
-            break
-        except Exception as e:
-            safe_print(f"\n发生错误：{e}")
-            import traceback
-            traceback.print_exc()
+            except KeyboardInterrupt:
+                safe_print("\n\n程序被中断。")
+                break
+            except Exception as e:
+                safe_print(f"\n发生错误：{e}")
+                import traceback
+                traceback.print_exc()
 
 
 if __name__ == "__main__":
