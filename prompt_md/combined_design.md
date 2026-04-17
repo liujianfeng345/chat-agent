@@ -77,9 +77,10 @@
 这是 LangGraph 的核心，定义了在图中流转的数据结构。在扩展版本中，`State` 增加了用于存储结构化数据的字段。
 
 ```python
-from typing import List, Optional, Annotated
+from typing import List, Optional
 from langchain_core.messages import BaseMessage
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, Annotated
+from langgraph.graph import add_messages
 
 class State(TypedDict):
     messages: Annotated[List[BaseMessage], add_messages]   # 原始对话流
@@ -109,7 +110,7 @@ class State(TypedDict):
 4.  **组装最终提示上下文**：
     *   若裁剪导致了信息丢失且开启了摘要功能，可将摘要文本也一并拼入系统消息。
     *   将包含档案信息的系统消息（或作为前缀）与 `trimmed_messages` 合并，形成该轮对话的完整上下文。
-5.  **输出**：返回更新后的 State（`messages` 保持原样不变，裁剪操作仅在当前节点内部临时进行，或者可将裁剪后的消息存入一个临时字段）。
+5.  **输出**：返回更新后的 State，其中添加一个临时字段 `processed_context` 存储经过裁剪和档案注入后的消息列表，供后续聊天节点使用。原始 `messages` 字段保持不变。
 
 **设计考量**：裁剪不应修改 State 中的原始 `messages`，以保证事实提取节点能够访问完整历史。
 
@@ -117,10 +118,10 @@ class State(TypedDict):
 
 **职责**：调用 LLM 生成回复。逻辑与基础版本基本一致，但输入变为经过预处理后的上下文。
 
-**输入**：上一节点传递过来的临时上下文（或通过 State 中的临时字段获取）。
+**输入**：从 State 的临时字段 `processed_context` 获取经过预处理后的上下文。
 **处理逻辑**：
-    1.  从 `State` 中提取 `messages` 列表（或预处理后的临时上下文）。
-    2.  调用 Chat Model（如 `ChatOpenAI`），传入上下文。
+    1.  从 `State` 中提取 `processed_context` 字段作为上下文输入。
+    2.  调用 Chat Model（如 `ChatOpenAI` 或其他兼容模型），传入上下文。
     3.  获取 LLM 生成的 `AIMessage`。
 **输出**：返回一个包含新消息的字典 `{"messages": [ai_response]}`。LangGraph 的 `add_messages` 机制会自动将返回的单条消息**追加**到历史记录末尾，而不是覆盖。
 
@@ -131,6 +132,7 @@ class State(TypedDict):
 **触发策略**：
 *   **始终触发**：每轮对话后都执行一次（简单可靠，但增加少量延迟和成本）。
 *   **条件触发**：仅在检测到包含特定关键词（如“我叫”、“我是”、“我……是……”）或累积一定轮数后触发。
+*   **推荐**：初期可采用**条件触发**以节省成本，待系统稳定后可考虑切换为**始终触发**以确保信息提取的及时性。
 
 **处理逻辑**：
 1.  **获取需要分析的对话片段**：可取最近 N 条消息（例如最近 5 轮对话）。
@@ -175,6 +177,7 @@ class State(TypedDict):
         *   每次调用图时传入唯一的 `thread_id`（会话ID）。
         *   图执行结束后，State 自动保存至内存/数据库。
         *   下次使用相同 `thread_id` 调用时，LangGraph 自动回放历史状态。
+    *   **推荐**：为实现多轮对话的持久化，建议采用 **SqliteSaver** 作为 Checkpointer 后端。
 
 ### 5.6 结构化数据的持久化存储
 
@@ -218,7 +221,7 @@ class State(TypedDict):
 | 1 | “我叫小虎” | `Extract Facts` 提取 `name:小虎` → 存入 `user_profile`。 |
 | 2 | “小兰是我的同学” | `Extract Facts` 提取关系 → 更新 `user_profile`。 |
 | ... | （大量无关闲聊） | `messages` 列表持续增长。 |
-| 10 | “我和小兰上次去的那个公园叫什么来着？” | 此时 `messages` 过长，`Preprocess` 裁剪掉第1-7轮的闲聊。但 `user_profile` 仍包含“小虎”和“小兰是同学”信息，注入系统提示。LLM 能正确理解“我”指小虎，“小兰”指同学。 |
+| 10 | “我和小兰上次去的那个公园叫什么来着？” | 此时 `messages` 过长，`Preprocess` 根据 Token 限制裁剪掉早期部分消息。但 `user_profile` 仍包含“小虎”和“小兰是同学”信息，注入系统提示。LLM 能正确理解“我”指小虎，“小兰”指同学。 |
 
 ## 7. 扩展设计蓝图
 
@@ -244,7 +247,7 @@ class State(TypedDict):
 | 难点 | 描述 | 应对策略 |
 | :--- | :--- | :--- |
 | **裁剪与事实提取的竞态** | 如果裁剪发生在事实提取之前，关键信息可能丢失。 | 将 `Extract Facts` 节点置于 `Chatbot` 节点**之后**，确保在消息被写入历史后立即提取，而裁剪只发生在下一轮**生成前**。 |
-| **事实提取的准确性与成本** | 每轮都调用 LLM 提取会显著增加 Token 成本和延迟。 | ① 采用条件触发（关键词检测）。② 使用更小、更便宜的模型（如 GPT-3.5 Turbo）专门负责提取任务。③ 累积多轮后批量提取。 |
+| **事实提取的准确性与成本** | 每轮都调用 LLM 提取会显著增加 Token 成本和延迟。 | ① 采用条件触发（关键词检测）。② 使用更小、更便宜的模型专门负责提取任务。③ 累积多轮后批量提取。 |
 | **结构化 Schema 维护** | 随着对话深入，可能需要存储更复杂的用户画像（如喜好、禁忌、目标等）。 | 初期采用灵活的 `dict` 结构，允许 LLM 动态添加新字段。后期可引入 Pydantic 模型进行校验，确保数据格式统一。 |
 | **档案冲突消解** | 用户可能说“我不喜欢狗”，后又改口“其实我还挺喜欢狗的”。 | 设计提示词时明确要求 LLM 覆盖旧信息。在合并逻辑中采用“最新记录覆盖”原则。 |
 | **上下文注入的格式** | 如何将结构化档案自然地融入对话而不显突兀？ | 作为**系统消息**（SystemMessage）前置注入，明确告知模型“这是关于用户的已知事实”，避免模型误以为是对话内容。 |

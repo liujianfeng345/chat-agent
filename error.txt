@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "C:\Users\87362\Desktop\agent\chat-agent\chatbot.py", line 331, in <module>
+    main()
+  File "C:\Users\87362\Desktop\agent\chat-agent\chatbot.py", line 267, in main
+    graph = build_graph()
+            ^^^^^^^^^^^^^
+  File "C:\Users\87362\Desktop\agent\chat-agent\chatbot.py", line 253, in build_graph
+    graph = workflow.compile(checkpointer=memory)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\87362\miniconda3\envs\agent\Lib\site-packages\langgraph\graph\state.py", line 1084, in compile
+    checkpointer = ensure_valid_checkpointer(checkpointer)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\87362\miniconda3\envs\agent\Lib\site-packages\langgraph\types.py", line 109, in ensure_valid_checkpointer
+    raise TypeError(
+TypeError: Invalid checkpointer provided. Expected an instance of `BaseCheckpointSaver`, `True`, `False`, or `None`. Received _GeneratorContextManager. Pass a proper saver (e.g., InMemorySaver, AsyncPostgresSaver).
