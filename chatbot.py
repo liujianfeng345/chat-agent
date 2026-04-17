@@ -78,7 +78,7 @@ def preprocess_node(state: State) -> Dict[str, Any]:
     2. 将 user_profile 格式化为系统提示注入
     3. 返回 processed_context 供聊天节点使用
     """
-    print("-- 节点: preprocess_node --")
+    safe_print("-- 节点: preprocess_node --")
     from langchain_core.messages import trim_messages
 
     messages = state.get("messages", [])
@@ -130,7 +130,7 @@ def chatbot_node(state: State) -> Dict[str, Any]:
 
     使用预处理后的上下文生成回复
     """
-    print("-- 节点: chatbot_node --")
+    safe_print("-- 节点: chatbot_node --")
     processed_context = state.get("processed_context", [])
     if not processed_context:
         # 如果没有预处理上下文，使用原始消息
@@ -152,7 +152,7 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
 
     分析最近的对话，更新 user_profile
     """
-    print("-- 节点: extract_facts_node --")
+    safe_print("-- 节点: extract_facts_node --")
     from langchain_core.prompts import ChatPromptTemplate
 
     messages = state.get("messages", [])
@@ -344,11 +344,13 @@ def main():
 
                 # 执行图
                 safe_print("机器人：", end="", flush=True)
+                has_printed_response = False
                 for event in graph.stream(inputs, config, stream_mode="values"):
                     if "messages" in event and event["messages"]:
                         latest_message = event["messages"][-1]
-                        if isinstance(latest_message, AIMessage):
+                        if isinstance(latest_message, AIMessage) and not has_printed_response:
                             safe_print(latest_message.content, end="", flush=True)
+                            has_printed_response = True
                 safe_print("")  # 换行
 
             except KeyboardInterrupt:
