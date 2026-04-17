@@ -6,7 +6,8 @@
 
 import os
 import sys
-import sqlite3
+import json
+import re
 from typing import List, Optional, Dict, Any
 from typing_extensions import TypedDict, Annotated
 
@@ -175,15 +176,14 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
         3. 喜好偏好（preferences）
         4. 其他关键事实
 
-        请以严格的 JSON 格式输出，只包含以下字段（如果不存在则留空）：
+        请以严格的 JSON 格式输出，只包含以下字段, 不要添加任何额外文字、注释或 Markdown 标记：
         {
             "name": "",
             "relations": [],
             "preferences": [],
             "other_facts": {}
         }
-
-        如果用户更正了之前的信息，请用最新信息覆盖旧信息。
+        如果某项信息不存在，请使用空字符串 "" 或空数组 []。
         只提取用户明确陈述或暗示的事实，不要推断。"""),
         HumanMessage(content=f"请从以下对话中提取用户信息：\n\n{recent_messages}")
     ])
@@ -195,11 +195,15 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
         # 调用模型提取信息
         extraction_response = llm.invoke(extraction_prompt.format_messages())
         response_text = extraction_response.content.strip()
+        # print("response_text", response_text)
+        # 移除 ```json ... ``` 或 ``` ... ```
+        code_block_pattern = r'```(?:json)?\s*\n?(.*?)\n?```'
+        match = re.search(code_block_pattern, response_text, re.DOTALL)
+        if match:
+            response_text = match.group(1).strip()
+        # print("response_text", response_text)
 
         # 健壮的 JSON 解析
-        import json
-        import re
-
         extracted_json = {}
 
         # 方法1：尝试直接解析整个响应
@@ -258,7 +262,7 @@ def extract_facts_node(state: State) -> Dict[str, Any]:
         import traceback
         traceback.print_exc()
         updated_profile = user_profile
-
+    print("user_profile", updated_profile)
     return {"user_profile": updated_profile}
 
 
@@ -296,7 +300,8 @@ def main():
     safe_print("=" * 50)
 
     # 构建图
-    with SqliteSaver.from_conn_string(":memory:") as checkpointer:
+    db_path = "chatbot_checkpoints.db"
+    with SqliteSaver.from_conn_string(db_path) as checkpointer:
         graph = build_graph(checkpointer)
 
         # 初始状态
@@ -332,6 +337,7 @@ def main():
                 # 尝试从检查点获取当前状态
                 try:
                     current_state = graph.get_state(config)
+                    # print("current_state", current_state)
                     # 如果已有状态，只需传入新消息
                     if current_state and current_state.values:
                         inputs = {"messages": [user_message]}
